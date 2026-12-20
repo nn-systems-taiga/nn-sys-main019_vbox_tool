@@ -1,44 +1,1326 @@
-【前提】
-・BLFはVectorのログ形式。CANalyzer/CANoeの標準出力、CANapeでBLF保存できるかは未確認
-・BLFにシグナルIDはない、持つのはCH、CAN ID、データ長、生バイトだけ。DBCを当てて初めてシグナル名と物理値が出る
-・同じIDでもDBCごとに中身が違うことがあるので、CHごとにDBCを割り当てる方針は妥当
-・CANにフレーム番号はない。フレームごとに読み方が変わるのはマルチプレクス
+----------------------------------------------------------------------------
+パイソンコード分割規定
+Python_Code_Splitting_Regulation_ver0.0
 
-【BLFデコードで失敗しやすい点】 
-・BLFに公式仕様はない、python-canはToby Lorenz氏のVector BLFが元 ・CH番号のずれ: BLFは1始まり、python-canは0始まりに変換するが、DBC割り当てが1つずれることがある
-・データ長: CAN FDでvalid_bytesが実データより大きいと、末尾が0x00で埋められる、末尾の0が実データとは限らない
-・対象外データ: CANメッセージとエラーフレーム以外(LINなど)は黙って無視される
-・拡張ID: python-canは29bit値(& 0x1FFFFFFF)を取り出し、拡張フラグは別属性にする、DBC側は最上位ビットを立てた値なので、そのまま照合すると不一致になることがある
+公式略称:トコスピ(ThoCoSpie:Python Code Splitting)
+----------------------------------------------------------------------------
 
-【値がおかしい問題】 
-ID、CH、メッセージには到達できているので、原因はバイトからビットを取り出す段階と考えられる
-有力候補はエンディアンの取り違え
-・DBCの@1がIntel(リトル)、@0がMotorola(ビッグ)
-・Motorolaの開始ビットの数え方は独特で、自作デコーダで間違えやすい
-・例: FF FF FF 68 13 FF FF FF、開始ビット24、16bit、スケール0.125 リトルなら0x1368で約621rpm、ビッグなら0x6813で約3330rpm
-・そのほか確認すること: 符号の扱い、スケールとオフセット、マルチプレクスの切り替え値、末尾0埋めとDBC側の長さのずれ
+## 番号体系
+部(連番) → 章(通し番号) → 条(通し番号) → 項(各条で1から) → (1)(2) → (a)
+参照形式: 「第12条第2項(1)(a)」
 
-【関連論文(DBCなしでシグナル境界を推定)】
-・READ(Marchetti, 2018): ビット反転率で境界を推定
-・LibreCAN(Pesé, 2019): READの拡張
-・CAN-D: 境界、エンディアン、符号を推定する4段階方式
-・ByCAN(2024): バイト単位のクラスタリングとビット単位の分割、分割精度80.21%
-・CANMatch(Buscemi, 2021): 他車種の既知DBCと照合
+## 目次
+第1部 総則
+  第1章 目的・適用範囲・用語 (第1条〜第4条)
+  第2章 基本原則 (第5条〜第8条)
+第2部 AI連携規定
+  第3章 AIに渡す3点セット (第9条〜第11条)
+  第4章 AIへの依頼手順 (第12条〜第14条)
+第3部 ファイル分割規定
+  第5章 ファイル種別と分割単位 (第15条〜第18条)
+  第6章 インポートと循環参照 (第19条〜第21条)
+  第7章 グローバル変数と状態 (第22条〜第23条)
+第4部 GUI設計規定
+  第8章 ディレクトリ構成 (第24条)
+  第9章 クラス設計 (第25条〜第27条)
+  第10章 イベント処理 (第28条〜第29条)
+  第11章 画面間のやり取り (第30条)
+第5部 解析システムの運用 (別冊A)
+  第12章 依存関係マップの自動生成 (第31条〜第32条)
+  第13章 仕様書の自動生成 (第33条〜第34条)
+第6部 運用・附則
+  第14章 EXE化 (第35条)
+  第15章 改訂・附則 (第36条〜第37条)
+別表1 AIへの依頼テンプレート
+別表2 ファイル先頭コメントの書式
 
-【CANMatchのポイント】 
-・同じIDで同じシグナル構成だったのは53.9%だけ、同ID別シグナル問題を直接扱っている
+====================================================
+第1部 総則
+====================================================
 
-・Phase 1: ID照合、DLCが違うものを除外、共通ID数の尤度スコアで参照フレームを選ぶ
-recall 83.3%、precision 97.7% ・Phase 2: BE/LE両方を仮定し、反転率から境界を探してスコアで選ぶ
-複数バイト4667件中BE 65.3%、LE 34.7% ・Phase 3(冗長シグナルの対応付け)は今回の問題では使わない
+第1章 目的・適用範囲・用語
 
-・今回への応用案(論文にはない私の案): CHごとに、ログのIDとDLCの組が最も多く合うDBCを候補にする
-同じIDと長さのDBCが複数ある場合は、値が範囲内かで判断する
+第1条(目的)
+  第1項 本規定(トコスピ)は、Pythonコードを複数ファイルに分割して開発・保守する方法と、AIにコードを渡して修正を依頼する手順を定め、次の事項を達成することを目的とする。
+    (1) 循環インポートによるエラーを防ぐこと。
+    (2) AIに渡す情報量を必要最小限にし、指示の精度を保つこと。
+    (3) 別のAI、または日を改めた同じAIへ、作業を過不足なく引き継げる状態を保つこと。
+  第2項 本規定は、GUIアプリケーションをクラスとして設計する場合の規則も定める。
 
-【次にやること】
-1.	値がおかしいシグナルを1つ選び、DBCの開始ビット、長さ、@0/@1、符号、スケールを確認する
-2.	同じ生バイトをcantoolsなど検証済みライブラリの結果と比べる
-3.	エンディアンを入れ替えて、値が妥当な範囲に収まるか試す
+第2条(適用範囲)
+  第1項 本規定は、Python 3.9以上で書かれた、複数ファイルから成るプロジェクトに適用する。
+    (1) 単一ファイルの小規模なスクリプトには適用しない。ただし、任意で適用してよい。
+    (2) 1ファイルが1000行程度を超えた場合、またはAIにファイル全体を渡せなくなった場合は、本規定を適用する。
+      (a) 1000行は目安である。ただし、第6条第4項により、1000行に満たないファイルを行数のみを理由に分割してはならない。
+  第2項 GUIを含むプロジェクトは、第4部にも従う。GUIライブラリの種類は問わない。本規定の例はtkinterを用いる。
+  第3項 解析システムは本規定の別冊(別冊A)とし、本編には含めない。本編は、第5部で別冊Aの使い方と結果の扱いだけを定める。
+
+第3条(用語の定義)
+  第1項 本規定で次の用語は、各号の意味で用いる。
+    (1) 地図: プロジェクト全体の構造を示す資料。ディレクトリ構成とインターフェース仕様書の総称。
+    (2) インターフェース仕様書: どのファイルにどの関数・クラスがあるかを、引数と戻り値とともに示した目次。他ファイルの処理内容は含まない。
+    (3) 更新記: 前回までの修正内容と、今回の変更希望を記した引継ぎ用のメモ。
+    (4) 3点セット: ディレクトリ構成、インターフェース仕様書、更新記の3つ。
+    (5) 対象ファイル: 1回の依頼でAIに修正させる1ファイル。
+    (6) 司令塔: アプリの起動と全体の橋渡しを行う main.py。
+    (7) 状態管理: 実行中に変化するアプリ全体のデータと状態を保持する state.py。
+    (8) 箱: クラスとして生成する部品。画面の箱、データ管理の箱などがある。
+    (9) 一方向依存: ファイルAがBを読むとき、BがAを読まない関係。
+    (10) 循環参照: AがBを、BがAを(間接を含む)読み合う関係。
+    (11) 機能ブロック: 1つの目的を果たすために、まとめて使われる関数・クラスの集まり。関数1つで成立する場合もある。
+    (12) 入口関数: 機能ブロックの外から主に呼ばれる関数。複数あってよい。
+    (13) 外部ライブラリ: Pythonの標準ライブラリと、サードパーティのライブラリ。プロジェクト内のファイルは含まない。
+    (14) インポートファイル: 外部ライブラリのインポートだけを集約した imports.py。
+    (15) 層: ファイルの読み込みの向きを定める番号付きの区分。第5条第2項で定める。
+    (16) 副層: 同じ層の中で、読み込みの順序を定めるための細分(1a、1b、2a、2bなど)。
+    (17) 層宣言: ファイル先頭コメントに書く「層: 2a」の形式の記載。第15条で定める。
+    (18) 別冊A: 依存関係マップを生成する解析システム(depmap.py)。
+
+第4条(構成と番号体系)
+  第1項 本規定は、部、章、条、項、(1)、(a)の順に構成する。
+  第2項 部は第1部から連番とする。章と条は、文書全体で通し番号とする。項は各条で1から振り直す。
+  第3項 条文の参照は「第12条第2項(1)(a)」の形式で行う。
+    (1) AIへの指示で本規定を参照するときも、同じ形式を用いる。
+
+第2章 基本原則
+
+第5条(一方向依存の原則)
+  第1項 ファイル間の呼び出しとインポートは、一方向でなければならない。
+    (1) 相互に読み合うファイルを作ってはならない。
+      (a) 相互の読み込みが必要になった場合は、第21条に従って解消する。
+  第2項 ファイルは、次の層のいずれかに属する。ファイルが読んでよいのは、自分より小さい番号の層のファイルだけである。同じ層または大きい番号の層を読んではならない。
+    (1) 層0: imports.py。外部ライブラリのインポートだけを置く。プロジェクト内のファイルは読まない。
+    (2) 層1: 定数・設定・データ、状態。
+      (a) 層1a: 定数・設定ファイル、データ用のクラス。
+      (b) 層1b: state.py。層1aを読んでよい。
+    (3) 層2: 機能ブロックのファイル(非GUI処理)。
+    (4) 層3: 画面のクラス(views/)。
+    (5) 層4: main.py。
+  第3項 同じ層のファイル同士で読み合う必要がある場合は、次の順序で解消する。
+    (1) 第1: 機能ブロックとして1ファイルにまとめる(第6条)。
+    (2) 第2: 副層に分け、番号の小さい副層だけを読む(例: 層2aは層2bを読めない。層2bは層2aを読める)。
+    (3) 第3: 呼ばれる関数を引数で渡し、main.py が接続する。
+  第4項 例外は設けない。
+
+第6条(1ファイル1責務の原則)
+  第1項 1つのファイルには、1つの責務(機能ブロック1つ)だけを持たせる。
+    (1) 非GUI処理は、機能ブロックごとに1ファイルとする。
+      (a) 機能ブロックが関数1つで成立する場合は、その関数1つを1ファイルとする。
+      (b) 複数の関数から成る機能ブロックは、1ファイルにまとめてよい。
+    (2) GUI部品は、クラスごとに1ファイルとする。
+    (3) 外部ライブラリのインポートは、各ファイルに書かず、第16条に従いインポートファイルに集約する。
+  第2項 機能ブロックとして1ファイルにまとめてよいのは、次の条件を満たす場合に限る。
+    (1) 分割すると、AIに常に複数のファイルを同時に渡さなければならなくなること。
+      (a) 判定方法: ブロック内の任意の関数1つの修正をAIに依頼するとき、同じブロックの他の関数の中身を見せなければ依頼が成り立たないなら、この条件を満たす。
+    (2) 前号を満たす場合でも、第5項により、無関係な責務を混在させてはならない。
+    (3) ファイルの先頭コメントに、ブロックの名称、役割、入口関数、層番号を記載する。
+      (a) これは成立条件ではなく記載義務である。入口関数は複数あってよい。
+    (例) CSV・JSON・Excelに対応するデータ読み込み処理は、形式ごとの関数と、形式を判定する関数をまとめて1つの機能ブロックとし、1ファイルにする。
+  第3項 呼び出し元が1つだけの補助関数は、呼び出し元と同じファイルに置いてよい。
+  第4項 無理な分割は禁止する。
+    (1) 行数のみを理由に、機能ブロックの内部を分割してはならない。
+    (2) 1000行程度に満たないファイルを、行数を理由に分割してはならない。
+    (3) 機能ブロックが1000行程度を超える場合も、ブロック内部を分断してはならない。より小さな機能ブロックとして第2項を満たす単位があるときに限り、その単位で分割してよい。
+  第5項 無関係な責務を1つのファイルに混在させてはならない。行数が1000行に満たなくても、責務が2つ以上あれば分ける。
+
+第7条(AIに渡す最小単位の原則)
+  第1項 AIに渡すものは、3点セットと対象ファイル1つを基本とする。
+    (1) 他のファイルの中身は、AIから指定があった場合に限って渡す。
+    (2) GUIでは、state.py と対象の画面ファイルの2ファイルを基本とする。
+  第2項 対象ファイルは、約1000行以内で収まる設計とする。合計が大きくなる場合は、第8条に従い不足分だけを追加で渡す。
+
+第8条(不足ファイルはAIに指定させる原則)
+  第1項 必要なファイルを依頼者が判断できない場合は、AIに指定させる。
+    (1) AIは作業を始める前に、不足があれば「ファイル名」「必要な理由」「必要な範囲(関数名など)」を示す。
+    (2) AIは、不足している部分を推測でコード化してはならない。
+  第2項 指定を受けたら、指定されたファイルだけを追加で渡す。
+
+====================================================
+第2部 AI連携規定
+====================================================
+
+第3章 AIに渡す3点セット
+
+第9条(ディレクトリ構成)
+  第1項 依頼のたびに、最新のディレクトリ構成(tree)をAIに渡す。
+    (1) 別冊Aが出力する tree.txt を用いてよい。
+    (2) 各ファイルには、層番号と役割を付記する。
+  第2項 構成から除外してよいものは、次のとおりとする。
+    (1) __pycache__、仮想環境(venv など)、build、dist、バージョン管理用のフォルダ。
+  第3項 ファイルの追加、削除、移動、改名を行ったときは、更新記に記載する。
+
+第10条(インターフェース仕様書)
+  第1項 インターフェース仕様書には、ファイルごとに次の事項を記載する。
+    (1) ファイル名と層番号
+    (2) クラス名、関数名、メソッド名
+    (3) 引数と戻り値(型ヒントを含む)
+  第2項 他のファイルの処理内容は記載しない。
+  第3項 別冊Aが出力する interface_spec.md を用いてよい。手作業で書き換えてはならない。
+    (1) 内容を直したいときは、コードを直して再出力する。
+  第4項 戻り値や引数の型が仕様書に現れるよう、関数には型ヒントを付けることを推奨する。
+  第5項 プロジェクトが大きい場合は、対象ファイルと、対象ファイルが読める下位層のファイルの分だけに絞ってよい。
+
+第11条(更新記)
+  第1項 更新記には、次の事項を記載する。
+    (1) 現在の版(日付または連番)
+    (2) 前回までの修正内容
+    (3) 今回の変更希望
+    (4) 未解決の事項
+    (5) 第16条第2項、第21条第2項で定める記録
+  第2項 更新記は、コメントのみのファイル(更新記.py)とし、新しい記録を上に追記する。
+    (1) このファイルは他のファイルから読まれず、層に属さない。
+  第3項 履歴が長くなった場合は、直近5件程度を残し、古い分は別のファイルに退避する。AIに渡す量を抑えるためである。
+  第4項 更新記は、AI同士の引継ぎ場所である。別のAIに依頼する場合も、更新記に書かれていないことを前提にしてはならない。
+
+第4章 AIへの依頼手順
+
+第12条(渡し方)
+  第1項 依頼には、次のものを、この順で含める。
+    (1) 別表1の依頼テンプレート(規定の要点を含む)
+    (2) 3点セット(ディレクトリ構成、インターフェース仕様書、更新記)
+    (3) 対象ファイルの全文(GUIでは state.py の全文も)
+    (4) 今回の依頼内容
+  第2項 規定の全文は、毎回は渡さない。要点は依頼テンプレートに含め、詳細は「第5条第2項」のように条番号で参照させる。
+  第3項 依頼の前に、別冊Aを実行して地図を最新にする。
+    (1) 前回の修正で違反が残っている場合は、先に解消する。
+
+第13条(不足ファイルの確認手順)
+  第1項 AIは、コードを書く前に、次の順で確認する。
+    (1) 依頼内容を実現するために必要な情報を挙げる。
+    (2) 3点セットと対象ファイルだけで足りるかを判断する。
+    (3) 足りない場合は、コードを書かず、次の3点だけを返す。
+      (a) 必要なファイル名
+      (b) 必要な理由
+      (c) 必要な範囲(関数名、クラス名など)
+  第2項 AIは、不足している部分を推測でコード化してはならない。
+  第3項 依頼者は、指定されたファイルを、指定された範囲に絞って追加で渡してよい。
+  第4項 不足の確認が3回以上続く場合は、対象ファイルの責務の分け方が不適切な可能性がある。第6条を見直す。
+
+第14条(回答の反映と更新記への追記)
+  第1項 AIは、回答に次のものを含める。
+    (1) 修正後の対象ファイルの全文(差分ではなく全文)
+    (2) imports.py に追加する行(ある場合のみ。第16条第2項に従い、対象ファイルとは別に示す)
+    (3) 更新記に追記する文案
+    (4) 他のファイルに影響する変更の有無
+  第2項 入口関数の引数・戻り値を変更する場合は、影響を受けるファイルを列挙する。
+    (1) 影響を受けるファイルの修正は、別の依頼として分ける。
+    (2) 分けられない場合は、第13条に従い、そのファイルを指定させる。
+  第3項 AIは、第5条第2項の層に反する読み込みを追加してはならない。必要な場合は、第5条第3項または第21条に従う案を示す。
+  第4項 回答を反映した後は、次の順で確認する。
+    (1) 別冊Aを --check 付きで実行する。
+    (2) 違反がなければ、更新記に追記する。
+    (3) 地図(tree.txt、interface_spec.md)を出力し直す。
+
+====================================================
+第3部 ファイル分割規定
+====================================================
+
+第5章 ファイル種別と分割単位
+
+第15条(構成・更新記ファイルと先頭コメント)
+  第1項 すべての .py ファイルの先頭コメントに、次の事項を記載する。書式は別表2による。
+    (1) ファイル名
+    (2) 層宣言(例: 層: 2a)
+    (3) 役割
+    (4) 入口関数またはクラス(機能ブロックの場合は、名称も)
+  第2項 層宣言は、「層: 」に続けて層番号を書く。副層を持つ場合は、小文字の英字を続ける。
+    (1) 別冊Aは、この宣言を読んで第5条第2項の違反を検出する。
+  第3項 中身のない __init__.py と、コメントだけの更新記.py は、層宣言を省略してよい。
+  第4項 更新記ファイルについては、第11条に従う。
+
+第16条(インポートの扱い)
+  第1項 外部ライブラリのインポートは、専用の1ファイル(imports.py、層0)に集約する。
+    (1) imports.py 以外のファイルに、外部ライブラリの import 文を直接書いてはならない。
+      (a) 例外として、from __future__ import annotations は、各ファイルの先頭に書いてよい。
+    (2) imports.py は、プロジェクト内のファイルをインポートしてはならない。
+    (3) imports.py には __all__ を宣言し、公開する名前を明示する。
+    (4) 他のファイルは、冒頭で from imports import * の1行により取り込む。
+    (5) 別名は慣例に従う(np、pd、tk など)。自作の名前が __all__ の名前と重なってはならない。
+  第2項 新しい外部ライブラリが必要になった場合
+    (1) AIは、imports.py に追加する行を、対象ファイルの修正とは別に示す。
+    (2) 追加の前に、既に同じインポートがないことを確認する。重複して追加してはならない。
+    (3) 追加した内容は、更新記に記録する。
+  第3項 プロジェクト内のファイルのインポートは、集約しない。
+    (1) 各ファイルの冒頭に、自分が使うものだけを書く。
+    (2) from state import AppState のように、名前を明示する。import * を使ってはならない。
+    (3) 読んでよいのは、第5条第2項に従い、自分より小さい番号の層だけである。
+  第4項 main.py は、起動に必要な全ファイルを冒頭で列挙し、プロジェクトの目録とする。
+  第5項 imports.py の中は、標準ライブラリとサードパーティに分け、それぞれアルファベット順に並べる。
+
+第17条(定数・設定ファイルと状態ファイル)
+  第1項 変化しない値(定数、設定、固定の文言)は、定数ファイル(constants.py、層1a)に置く。
+    (1) 名前は大文字とする。
+    (2) 分野ごとに分けたい場合は、constants_ui.py のように分けてよい。
+  第2項 データ用のクラス(dataclass など、振る舞いを持たない入れ物)は、層1aに置く。
+  第3項 実行中に変化する値は、state.py(層1b)に置く。state.py は、層1aのファイルを読んでよい。
+  第4項 上記以外のファイルで、モジュール直下に変数を定義してはならない。ただし、関数、クラス、定数ファイルを読んだ別名は除く。
+
+第18条(機能ブロックのファイル)
+  第1項 層2のファイルは、機能ブロック単位とし、先頭コメントに第15条の事項を記載する。
+  第2項 関数は、引数と戻り値で値を受け渡す。global 文を使ってはならない。
+  第3項 state.py の値は、読んでよい。書き換えるときは、state.py のメソッドを通す。
+  第4項 ファイル書き込み、通信などの副作用がある入口関数は、その内容を docstring に書く。
+  第5項 ファイル名は、機能を表す小文字のスネークケースとする。
+    (1) 標準ライブラリと同じ名前(random.py、logging.py、json.py など)を付けてはならない。
+
+第6章 インポートと循環参照
+
+第19条(一方向の読み込み)
+  第1項 第5条第2項を満たす読み込みは、そのまま認める。
+  第2項 層宣言のないファイルは、宣言を追加するまで、本規定に適合しないものとして扱う。
+
+第20条(相互呼び出しの検出と禁止)
+  第1項 第5条に反する読み込みは、別冊Aで検出し、禁止する。
+  第2項 検出された場合は、次の機能追加より先に解消する。
+  第3項 AIが生成したコードで検出された場合は、第14条第3項に従い、解消案を出させる。
+
+第21条(循環の解消手法)
+  第1項 第5条第3項で解消できない循環は、次の優先順位で解消する。
+    (1) 第1: 共通部分を別のファイルに抽出し、下位の層に置く。これを推奨する。
+    (2) 第2: 型ヒントのためだけに必要な場合は、TYPE_CHECKING ブロック内でのインポートを許可する。
+    (3) 第3: 関数内インポートは、(1)(2)で解消できない場合の最後の手段として許可する。
+  第2項 第1項(3)を用いるときは、更新記に次の事項を書く。
+    (1) 対象のファイルと関数
+    (2) 第1項(1)(2)で解消できなかった理由
+  第3項 第1項(2)(3)は、プロジェクト内のファイルに対してのみ用いる。外部ライブラリは第16条に従う。
+  第4項 解消後は、別冊Aを実行し直し、結果を更新記に記録する。
+  第5項 第1項(2)(3)は、層の向きに反する読み込みを正当化しない。層の違反は、第1項(1)で解消する。
+
+第7章 グローバル変数と状態
+
+第22条(グローバル変数の扱いと制限)
+  第1項 グローバル変数は、原則として使わない。使ってよい場所は、定数ファイルと state.py に限る。
+  第2項 global 文を使ってはならない。値の変更は、state.py のメソッドを通す。
+  第3項 state.py の値を、他のファイルから直接代入して書き換えることは、推奨しない。
+
+第23条(状態管理への移行基準)
+  第1項 次のいずれかに当たる値は、state.py に置く。
+    (1) 複数のファイルから読み書きされる値
+    (2) 画面を閉じても保持すべき値
+    (3) 複数の画面で共有する値
+  第2項 1つの画面インスタンスだけが使う値は、画面クラスのインスタンス属性に置く(第26条)。
+  第3項 state.py が大きくなった場合は、分野別のクラスに分け、全体を束ねるクラスを1つ置く。
+  第4項 値の変更を画面に知らせる仕組みは、第30条による。
+
+====================================================
+第4部 GUI設計規定
+====================================================
+
+第8章 ディレクトリ構成
+
+第24条(main.py、state.py、views/ の役割)
+  第1項 GUIプロジェクトは、次の構成を基本とする。
+    (1) main.py: 司令塔(層4)。
+    (2) imports.py: 外部ライブラリ(層0)。
+    (3) constants.py: 定数・設定(層1a)。
+    (4) state.py: 状態管理(層1b)。
+    (5) logic/: 機能ブロックのファイル(層2)。小規模な場合は、直下に置いてもよい。
+    (6) views/: 画面クラス(層3)。1クラス1ファイル。
+    (7) 更新記.py: 更新記(層なし)。
+  第2項 main.py の末尾は、次の形とする。
+    (1) if __name__ == "__main__": の中は、main() の呼び出し1行だけとする。
+    (2) 読み込みは冒頭に置く。ガードの中に書いてはならない。
+    (3) 本当のメイン処理は、ファイルの上部に定義した main() に書く。
+  第3項 main.py の役割は、次のとおりとする。
+    (1) 起動に必要な全ファイルの列挙(第16条第4項)
+    (2) 画面の生成と、画面を開く関数などの接続(第30条)
+    (3) アプリの開始
+  第4項 views/__init__.py は空にする。
+
+第9章 クラス設計
+
+第25条(画面のクラス化)
+  第1項 1つの画面は、1つのクラスとし、1つのファイルに置く。
+  第2項 画面クラスは、必要なものを __init__ の引数で受け取る。
+    (1) 親ウィジェット、state、画面を開く関数など。
+    (2) 他の画面クラスを、直接読んではならない。
+  第3項 部品(ボタン、入力欄など)は、インスタンス属性として持つ。
+  第4項 画面クラスには、部品の配置と、イベントの宣言だけを書く(第28条)。
+
+第26条(複数インスタンスの同時生成)
+  第1項 同じ画面クラスから、複数の画面を同時に生成できる設計とする。
+  第2項 画面ごとに固有のデータは、インスタンス属性に持たせる。
+    (1) クラス属性やモジュール直下に、変更される値を持たせてはならない。
+  第3項 複数の画面で共有する値は、state.py に置く(第23条)。
+  第4項 tkinterでは、Tk() はアプリで1つだけ生成し、追加の画面は Toplevel とする。
+
+第27条(命名規則)
+  第1項 ファイル名は小文字のスネークケース、クラス名はパスカルケースとする。(例: main_win.py と MainWindow)
+  第2項 部品の属性名は、「用途_種類」とする。(例: save_button、name_entry)
+  第3項 イベント処理の関数名は、on_ で始める。(例: on_save_clicked)
+  第4項 参照の形式は、「画面.部品」で所属が分かるようにする。(例: main_win.save_button)
+
+第10章 イベント処理
+
+第28条(イベントの宣言)
+  第1項 画面クラスには、イベントの宣言だけを書く。
+    (1) 例: ボタンの command に、処理本体の関数を指定する。
+    (2) 引数が必要な場合は、lambda または functools.partial で渡す。
+  第2項 イベントの処理本体は書かない。第29条に従う。
+  第3項 宣言の例(tkinter)
+    save_button = tk.Button(self, text="保存", command=lambda: on_save_clicked(self.state))
+
+第29条(処理本体の置き場所)
+  第1項 処理本体は、層2の関数ファイルに置く。
+    (1) 画面クラス(層3)が、処理本体(層2)を読む。
+    (2) 処理本体は、画面クラスを読んではならない。
+  第2項 処理本体が画面の部品を操作する必要があるときは、次のいずれかによる。
+    (1) 部品を引数で受け取る。
+    (2) state.py を介して値を受け渡す。
+  第3項 部品の型ヒントが必要な場合は、外部ライブラリの型(tk.Widget など)を用いる。画面クラスの型を用いてはならない。
+
+第11章 画面間のやり取り
+
+第30条(画面間のやり取り)
+  第1項 画面同士は互いを読まない。やり取りは state.py だけを介して行う。
+  第2項 値の変更を他の画面に知らせるときは、次の方法による。
+    (1) state.py に、変更時に呼ぶ関数を登録する仕組み(subscribe)を置く。
+    (2) 画面は、自分の更新関数を登録する。state.py は、画面を読まない。
+  第3項 画面を開く操作は、main.py が「開く関数」を作り、引数として画面クラスに渡して接続する(第5条第3項(3))。
+  第4項 画面を閉じるときは、登録した更新関数を解除する。
+
+====================================================
+第5部 解析システムの運用(別冊A)
+====================================================
+
+第12章 依存関係マップの自動生成
+
+第31条(解析対象と出力形式)
+  第1項 別冊A(depmap.py)は、フォルダ内の .py ファイルを解析する。コードは実行しない。
+  第2項 実行は次の形式による。
+    python depmap.py <プロジェクトのフォルダ> [-o 出力先] [--focus モジュール名] [--ignore モジュール名...] [--check]
+  第3項 出力は、次のとおりとする。
+    (1) depmap.md: 循環参照、規定チェック、インポート関係図、関数依存図、ファイル別の仕様と依存
+    (2) depmap.json: 機械処理用のデータ
+    (3) interface_spec.md: インターフェース仕様書(第33条)
+    (4) tree.txt: ディレクトリ構成(第34条)
+  第4項 図から imports.py を除外する。除外するモジュールは --ignore で変更できる。除外は図と表の表示だけに適用し、検査には適用しない。
+
+第32条(循環参照と規定チェック)
+  第1項 別冊Aは、次の事項を検出する。
+    (1) 循環参照(実行時インポート、関数内・型ヒント専用を含むインポート、ファイル間の呼び出し、関数間の呼び出し)
+    (2) 層の違反(第5条第2項。層宣言を読む)
+    (3) imports.py 以外での外部ライブラリの直接インポート(第16条第1項)
+    (4) imports.py が __all__ の名前と、自作の名前との重なり(第16条第1項(5))
+    (5) 層宣言の欠落、__all__ の欠落、動的インポート(警告)
+  第2項 (1)の実行時インポートの循環、(2)(3)(4)は、エラーとする。(5)は警告とする。
+    (1) --check を付けると、エラーがある場合に終了コード1を返す。
+  第3項 実行のタイミングは、次のとおりとする。
+    (1) 第12条第3項: AIに依頼する前
+    (2) 第14条第4項: 回答を反映した後
+  第4項 別冊Aは静的解析であり、次の事項は検出できない。結果は、設計確認の目安として扱う。
+    (1) 継承で受け継いだメソッドの呼び出し
+    (2) 文字列などによる動的な呼び出し
+    (3) 引数や戻り値で受け取ったオブジェクトのメソッド
+
+第13章 仕様書の自動生成
+
+第33条(インターフェース仕様書の自動出力)
+  第1項 interface_spec.md は、第10条のインターフェース仕様書として用いる。
+  第2項 内容は、ファイルごとの層、役割、クラス・関数・メソッドのシグネチャとする。
+  第3項 役割は、先頭コメントの「役割:」から取得する。なければ docstring の1行目を用いる。
+
+第34条(ディレクトリ構成の自動出力)
+  第1項 tree.txt は、第9条のディレクトリ構成として用いる。
+  第2項 各ファイルに、層宣言と役割を付記する。層宣言がないファイルは「層未宣言」と表示する。
+
+====================================================
+第6部 運用・附則
+====================================================
+
+第14章 EXE化
+
+第35条(パッケージ化時の注意)
+  第1項 PyInstaller等でパッケージ化するときは、次による。
+    (1) 起動ファイルは main.py とする。
+    (2) 全ファイルを main.py で列挙する(第16条第4項)。これにより、依存するファイルが自動で検出される。
+    (3) 動的インポート(importlib、__import__、文字列によるモジュール名の指定)は、使ってはならない。
+    (4) 自動検出されないライブラリがある場合は、隠しインポートの指定を、更新記に記録する。
+    (5) 同梱するファイル(画像、設定など)の場所は、実行ファイルとして動いているか否かで求め方が変わる。1つの関数にまとめ、層1の設定ファイルに置く。
+    (6) multiprocessing を使う場合は、main() の先頭で freeze_support() を呼ぶ。
+  第2項 パッケージ化の前に、別冊Aを --check 付きで実行し、エラーがないことを確認する。
+
+第15章 改訂・附則
+
+第36条(改訂手続き)
+  第1項 本規定を改訂するときは、版番号を上げ、附則の改訂履歴に記載する。
+  第2項 条を削除しても、条番号を振り直してはならない。欠番とする。
+    (1) 条を追加するときは、「第12条の2」のように枝番を付ける。
+  第3項 数値(1000行など)や層の定義を変更するときは、変更の理由を改訂履歴に記載する。
+  第4項 本規定の運用で合わない点が見つかったときは、更新記に記録し、次の改訂で検討する。
+
+第37条(施行)
+  第1項 本規定は、版が確定した日から施行する。施行日は、確定時に記入する。
+  第2項 附則(改訂履歴)
+    (1) v0.0:頭出し 
+
+====================================================
+別表1 AIへの依頼テンプレート
+====================================================
+
+    〔ここから〕
+    トコスピ(Python Code Splitting Regulation)に従って作業してください。
+
+    ■ 守るルール(要点)
+    ・読み込みは、自分より小さい番号の層だけ(第5条第2項)。層0=imports.py、層1a=定数・データ、層1b=state.py、層2=機能ブロック、層3=画面、層4=main.py。
+    ・外部ライブラリのインポートは imports.py だけに書く(第16条)。各ファイルは from imports import * の1行で取り込む。
+    ・プロジェクト内のインポートは名前を明示し、import * は使わない(第16条第3項)。
+    ・画面クラスにはイベントの宣言だけを書き、処理本体は層2に置く(第28条、第29条)。
+    ・画面同士は読み合わず、state.py を介する(第30条)。
+    ・無理な分割は禁止。行数だけを理由に分けない(第6条第4項)。
+    ・不足がある場合は、推測でコードを書かない(第8条)。
+
+    ■ 3点セット
+    【ディレクトリ構成】
+    (tree.txt を貼る)
+    【インターフェース仕様書】
+    (interface_spec.md を貼る)
+    【更新記】
+    (更新記.py の直近分を貼る)
+
+    ■ 対象ファイル
+    ファイル名:
+    (全文を貼る。GUIの場合は state.py の全文も)
+
+    ■ 今回の依頼
+    (変更したい内容)
+
+    ■ 回答の前に(第13条)
+    作業の前に、不足しているファイルがあるか確認してください。ある場合はコードを書かず、「ファイル名」「必要な理由」「必要な範囲(関数名など)」だけを返してください。
+
+    ■ 回答の形式(第14条)
+    1. 修正後の対象ファイルの全文
+    2. imports.py に追加する行(ある場合のみ。別に示す)
+    3. 更新記に追記する文案
+    4. 他のファイルに影響する変更の有無(影響するファイルの一覧)
+    〔ここまで〕
+
+====================================================
+別表2 ファイル先頭コメントの書式
+====================================================
+
+    # loader.py
+    # 層: 2
+    # 機能ブロック: データ読み込み
+    # 役割: CSV・JSON・Excelを読み込み、共通の形式で返す
+    # 入口関数: load_data
+
+    (層宣言は「層: 2」、副層を持つ場合は「層: 2a」の形式で、先頭から40行以内に書く。)
+
+
+
+
+
+
+
+
+----------------------------------------------------------------------------
+調査システム
+----------------------------------------------------------------------------
+
+#!/usr/bin/env python3
+"""depmap.py (別冊A) - Pythonコードの依存関係マップ自動生成・規定チェックツール (標準ライブラリのみ / Python 3.9+)
+
+使い方:
+    python depmap.py <プロジェクトのフォルダ> [-o 出力先] [--focus モジュール名]
+                     [--ignore モジュール名 ...] [--imports-module 名前] [--check]
+
+出力: depmap.md / depmap.json / interface_spec.md / tree.txt
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import re
+import sys
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from pathlib import Path
+
+EXCLUDE_DIRS = {"__pycache__", "venv", "env", "node_modules", "build", "dist", "site-packages"}
+RANK = {"top": 0, "lazy": 1, "type": 2}  # 小さいほど強い依存
+LAYER_RE = re.compile(r"層(?:番号)?\s*[:：]\s*([0-9])([a-z]?)")
+ROLE_RE = re.compile(r"役割\s*[:：]\s*(.+)")
+DYNAMIC_IMPORTS = {"importlib.import_module", "import_module", "__import__"}
+
+
+# ---------------------------------------------------------------- 補助関数
+def dotted(n):
+    """Name / Attribute の連鎖を 'a.b.c' 形式の文字列にする。不可能なら None。"""
+    if isinstance(n, ast.Name):
+        return n.id
+    if isinstance(n, ast.Attribute):
+        base = dotted(n.value)
+        return f"{base}.{n.attr}" if base else None
+    return None
+
+
+def signature(n) -> str:
+    try:
+        ret = f" -> {ast.unparse(n.returns)}" if n.returns else ""
+        return f"({ast.unparse(n.args)}){ret}"
+    except Exception:
+        return "(...)"
+
+
+def is_type_checking(test) -> bool:
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+    )
+
+
+def parse_layer(text):
+    """先頭40行から層宣言(例: 層: 2a)を読む。戻り値は (数字, 副層) または None。"""
+    head = "\n".join(text.splitlines()[:40])
+    m = LAYER_RE.search(head)
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def layer_name(layer) -> str:
+    return f"{layer[0]}{layer[1]}"
+
+
+def layer_ok(src, dst) -> bool:
+    """src が dst を読んでよいか。自分より小さい番号の層だけ許可。同じ番号は副層で判定。"""
+    if dst[0] != src[0]:
+        return dst[0] < src[0]
+    return bool(src[1]) and bool(dst[1]) and dst[1] < src[1]
+
+
+def head_summary(tree, text) -> str:
+    """先頭コメントの『役割:』、なければ docstring の1行目、なければ最初のコメント行。"""
+    head = "\n".join(text.splitlines()[:40])
+    m = ROLE_RE.search(head)
+    if m:
+        return m.group(1).strip()
+    doc = ast.get_docstring(tree)
+    if doc:
+        return doc.strip().splitlines()[0]
+    for line in text.splitlines()[:40]:
+        s = line.strip()
+        if not s:
+            continue
+        if not s.startswith("#"):
+            break
+        if s.startswith("#!") or "coding" in s[:20]:
+            continue
+        body = s.lstrip("#").strip(" =-")
+        if body and not LAYER_RE.search(body):
+            return body
+    return ""
+
+
+def iter_refs(root, skip_funcs):
+    """root 内の (ドット名, 行番号, 'call'|'ref') を列挙する。"""
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if skip_funcs and n is not root and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if isinstance(n, ast.Call):
+            d = dotted(n.func)
+            if d:
+                yield d, n.lineno, "call"
+                stack.extend(n.args)
+                stack.extend(k.value for k in n.keywords)
+                continue
+        elif isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Load):
+            d = dotted(n)
+            if d:
+                yield d, n.lineno, "ref"
+                continue
+        stack.extend(ast.iter_child_nodes(n))
+
+
+class ImportCollector(ast.NodeVisitor):
+    """インポート文を 通常(top) / 関数内(lazy) / 型ヒント専用(type) に分類して集める。"""
+
+    def __init__(self):
+        self.items, self.func, self.tc = [], 0, 0
+
+    def _kind(self):
+        return "type" if self.tc else ("lazy" if self.func else "top")
+
+    def visit_FunctionDef(self, n):
+        self.func += 1
+        self.generic_visit(n)
+        self.func -= 1
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_If(self, n):
+        if is_type_checking(n.test):
+            self.tc += 1
+            for c in n.body:
+                self.visit(c)
+            self.tc -= 1
+            for c in n.orelse:
+                self.visit(c)
+        else:
+            self.generic_visit(n)
+
+    def visit_Import(self, n):
+        self.items.append(("import", n, self._kind()))
+
+    def visit_ImportFrom(self, n):
+        self.items.append(("from", n, self._kind()))
+
+
+class DefCollector(ast.NodeVisitor):
+    """クラス・関数・メソッドの定義を集める(関数内の入れ子関数は親に含める)。"""
+
+    def __init__(self):
+        self.stack, self.defs, self.nodes = [], {}, {}
+
+    def visit_ClassDef(self, n):
+        q = ".".join(self.stack + [n.name])
+        self.defs[q] = {"kind": "class", "line": n.lineno, "sig": ""}
+        self.nodes[q] = n
+        self.stack.append(n.name)
+        self.generic_visit(n)
+        self.stack.pop()
+
+    def visit_FunctionDef(self, n):
+        q = ".".join(self.stack + [n.name])
+        self.defs[q] = {"kind": "method" if self.stack else "function",
+                        "line": n.lineno, "sig": signature(n)}
+        self.nodes[q] = n
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+
+# ---------------------------------------------------------------- グラフ処理
+def find_sccs(graph):
+    """強連結成分(要素2つ以上)=循環参照を返す。"""
+    index, low, onstack, stack, out, counter = {}, {}, set(), [], [], [0]
+
+    def strong(v):
+        index[v] = low[v] = counter[0]
+        counter[0] += 1
+        stack.append(v)
+        onstack.add(v)
+        for w in graph.get(v, ()):
+            if w not in index:
+                strong(w)
+                low[v] = min(low[v], low[w])
+            elif w in onstack:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            comp = []
+            while True:
+                w = stack.pop()
+                onstack.discard(w)
+                comp.append(w)
+                if w == v:
+                    break
+            if len(comp) > 1:
+                out.append(sorted(comp))
+
+    for v in list(graph):
+        if v not in index:
+            strong(v)
+    return out
+
+
+def example_cycle(comp, graph):
+    """成分内の具体的な循環経路を1つ返す (例: a -> b -> a)。"""
+    start, members = comp[0], set(comp)
+    prev, seen, queue = {}, {start}, deque([start])
+    while queue:
+        v = queue.popleft()
+        for w in graph.get(v, ()):
+            if w not in members:
+                continue
+            if w == start:
+                path = [v]
+                while path[-1] != start:
+                    path.append(prev[path[-1]])
+                path.reverse()
+                return path + [start]
+            if w not in seen:
+                seen.add(w)
+                prev[w] = v
+                queue.append(w)
+    return comp
+
+
+# ---------------------------------------------------------------- 解析本体
+@dataclass
+class ModuleInfo:
+    name: str
+    path: Path
+    is_pkg: bool
+    tree: ast.AST
+    text: str = ""
+    layer: tuple = None                           # (数字, 副層) または None
+    summary: str = ""
+    defs: dict = field(default_factory=dict)     # 定義名 -> {kind, line, sig}
+    nodes: dict = field(default_factory=dict)    # 定義名 -> ASTノード
+    aliases: dict = field(default_factory=dict)  # 取り込んだ名前 -> 完全なドット名
+    imports: list = field(default_factory=list)  # (ドット名, 種別, 行番号)
+    types: dict = field(default_factory=dict)    # 変数名 -> 'モジュール:クラス'
+
+
+class Analyzer:
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+        self.mods: dict[str, ModuleInfo] = {}
+        self.warnings: list[str] = []
+        self.edges: dict[tuple, list] = {}        # (元, 先, call|ref) -> 行番号の一覧
+        self.import_edges: dict[tuple, str] = {}  # (元モジュール, 先モジュール) -> 種別
+
+    def run(self):
+        self._load()
+        for m in self.mods.values():
+            dc = DefCollector()
+            dc.visit(m.tree)
+            m.defs, m.nodes = dc.defs, dc.nodes
+            self._collect_imports(m)
+        for m in self.mods.values():
+            self._collect_types(m)
+        self._build_edges()
+        self._build_import_edges()
+
+    # --- 読み込み
+    def _load(self):
+        for dirpath, dirnames, files in os.walk(self.root):
+            dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDE_DIRS and not d.startswith("."))
+            for f in sorted(files):
+                if not f.endswith(".py"):
+                    continue
+                p = Path(dirpath) / f
+                rel = p.relative_to(self.root)
+                parts = list(rel.with_suffix("").parts)
+                is_pkg = parts[-1] == "__init__"
+                if is_pkg:
+                    parts.pop()
+                name = ".".join(parts) or self.root.name
+                try:
+                    text = p.read_text(encoding="utf-8-sig")
+                    tree = ast.parse(text, filename=str(p))
+                except (SyntaxError, UnicodeDecodeError, ValueError) as e:
+                    self.warnings.append(f"{rel}: 解析できませんでした ({e})")
+                    continue
+                self.mods[name] = ModuleInfo(name, rel, is_pkg, tree, text=text,
+                                             layer=parse_layer(text),
+                                             summary=head_summary(tree, text))
+
+    def _abs_base(self, mod, n):
+        if n.level == 0:
+            return n.module or ""
+        pkg = mod.name if mod.is_pkg else mod.name.rpartition(".")[0]
+        parts = pkg.split(".") if pkg else []
+        if n.level - 1 > len(parts):
+            return None
+        base = parts[: len(parts) - (n.level - 1)]
+        if n.module:
+            base += n.module.split(".")
+        return ".".join(base)
+
+    def _collect_imports(self, mod):
+        ic = ImportCollector()
+        ic.visit(mod.tree)
+        for form, n, kind in ic.items:
+            if form == "import":
+                for a in n.names:
+                    if a.asname:
+                        mod.aliases[a.asname] = a.name
+                    else:
+                        head = a.name.split(".")[0]
+                        mod.aliases[head] = head
+                    mod.imports.append((a.name, kind, n.lineno))
+            else:
+                base = self._abs_base(mod, n)
+                if base is None:
+                    continue
+                for a in n.names:
+                    if a.name == "*":
+                        mod.imports.append((base, kind, n.lineno))
+                        continue
+                    full = f"{base}.{a.name}" if base else a.name
+                    mod.aliases[a.asname or a.name] = full
+                    mod.imports.append((full, kind, n.lineno))
+
+    # --- 名前の解決
+    def _longest_def(self, mod, parts):
+        for i in range(len(parts), 0, -1):
+            q = ".".join(parts[:i])
+            if q in mod.defs:
+                return q
+        return None
+
+    def _resolve_full(self, full, depth=0):
+        for i in range(len(full), 0, -1):
+            m = ".".join(full[:i])
+            if m in self.mods:
+                rest = full[i:]
+                if not rest:
+                    return None
+                tgt = self.mods[m]
+                hit = self._longest_def(tgt, rest)
+                if hit:
+                    return f"{m}:{hit}"
+                if depth < 5 and rest[0] in tgt.aliases:  # __init__.py での再公開をたどる
+                    return self._resolve_full(tgt.aliases[rest[0]].split(".") + rest[1:], depth + 1)
+                return None
+        return None
+
+    def resolve(self, name, mod, cls):
+        parts = name.split(".")
+        if parts[0] in ("self", "cls") and cls and len(parts) >= 2:
+            q = f"{cls}.{parts[1]}"
+            if q in mod.defs:
+                return f"{mod.name}:{q}"
+        for i in range(len(parts) - 1, 0, -1):  # 変数 = クラス() の推定を利用
+            t = mod.types.get(".".join(parts[:i]))
+            if t:
+                m, _, c = t.partition(":")
+                q = f"{c}.{parts[i]}"
+                return f"{m}:{q}" if q in self.mods[m].defs else t
+        hit = self._longest_def(mod, parts)
+        if hit:
+            return f"{mod.name}:{hit}"
+        if parts[0] in mod.aliases:
+            return self._resolve_full(mod.aliases[parts[0]].split(".") + parts[1:])
+        return None
+
+    def _collect_types(self, mod):
+        """'x = SubWin()' や 'self.sub = SubWin()' から変数の型(クラス)を簡易推定する。"""
+        for n in ast.walk(mod.tree):
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
+                targets = n.targets
+            elif isinstance(n, ast.AnnAssign) and isinstance(n.value, ast.Call):
+                targets = [n.target]
+            else:
+                continue
+            fd = dotted(n.value.func)
+            t = self.resolve(fd, mod, None) if fd else None
+            if not t:
+                continue
+            m, _, q = t.partition(":")
+            if self.mods[m].defs[q]["kind"] != "class":
+                continue
+            for tg in targets:
+                key = dotted(tg)
+                if key:
+                    mod.types[key] = t
+
+    # --- エッジ作成
+    def _add(self, src, dst, kind, line):
+        if src != dst:
+            self.edges.setdefault((src, dst, kind), []).append(line)
+
+    def _build_edges(self):
+        for mod in self.mods.values():
+            owners = [(f"{mod.name}:<module>", mod.tree, None, True)]
+            for q, node in mod.nodes.items():
+                if mod.defs[q]["kind"] == "class":
+                    continue
+                parent = q.rpartition(".")[0]
+                cls = parent if parent and mod.defs.get(parent, {}).get("kind") == "class" else None
+                owners.append((f"{mod.name}:{q}", node, cls, False))
+            for owner, node, cls, skip in owners:
+                for name, line, kind in iter_refs(node, skip):
+                    t = self.resolve(name, mod, cls)
+                    if t:
+                        self._add(owner, t, kind, line)
+
+    def _target_module(self, target):
+        """インポート先のドット名から、プロジェクト内のモジュール名を求める。なければ None(外部)。"""
+        parts = target.split(".")
+        for i in range(len(parts), 0, -1):
+            m = ".".join(parts[:i])
+            if m in self.mods:
+                return m
+        return None
+
+    def _build_import_edges(self):
+        for mod in self.mods.values():
+            for target, kind, _ln in mod.imports:
+                m = self._target_module(target)
+                if m and m != mod.name:
+                    cur = self.import_edges.get((mod.name, m))
+                    if cur is None or RANK[kind] < RANK[cur]:
+                        self.import_edges[(mod.name, m)] = kind
+
+    def _import_line(self, s, d):
+        for t, _k, ln in self.mods[s].imports:
+            if self._target_module(t) == d:
+                return ln
+        return 1
+
+    # --- 循環参照
+    def cycles(self):
+        g_top, g_all, g_call, g_fn = (defaultdict(set) for _ in range(4))
+        for (s, d), k in self.import_edges.items():
+            g_all[s].add(d)
+            if k == "top":
+                g_top[s].add(d)
+        for (s, d, _k) in self.edges:
+            g_fn[s].add(d)
+            sm, dm = s.partition(":")[0], d.partition(":")[0]
+            if sm != dm:
+                g_call[sm].add(dm)
+
+        def pack(g):
+            graph = {k: sorted(v) for k, v in g.items()}
+            return [{"members": c, "example": example_cycle(c, graph)} for c in find_sccs(graph)]
+
+        return {"import_runtime": pack(g_top), "import_all": pack(g_all),
+                "call_modules": pack(g_call), "call_functions": pack(g_fn)}
+
+    # --- 規定チェック (第32条)
+    @staticmethod
+    def _all_names(mod):
+        for n in mod.tree.body:
+            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__" for t in n.targets):
+                if isinstance(n.value, (ast.List, ast.Tuple)):
+                    return {e.value for e in n.value.elts
+                            if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+        return None
+
+    @staticmethod
+    def _toplevel_names(mod):
+        out = []
+        for n in mod.tree.body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                out.append((n.name, n.lineno))
+            elif isinstance(n, ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, ast.Name):
+                        out.append((t.id, n.lineno))
+            elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+                out.append((n.target.id, n.lineno))
+        return out
+
+    def check_rules(self, imports_name="imports"):
+        out = []
+
+        def add(level, code, mod, line, msg):
+            out.append({"level": level, "code": code,
+                        "file": mod.path.as_posix() if mod else "", "line": line, "message": msg})
+
+        # 第5条第2項: 層宣言と層の向き
+        for m in self.mods.values():
+            if m.layer is None and m.tree.body:
+                add("warning", "layer-missing", m, 1, "先頭コメントに「層: N」の宣言がありません")
+        for (s, d), k in sorted(self.import_edges.items()):
+            ms, md = self.mods[s], self.mods[d]
+            if s == imports_name:
+                add("error", "imports-reads-project", ms, self._import_line(s, d),
+                    f"imports.py がプロジェクト内の {d} を読んでいます(第16条第1項(2))")
+                continue
+            if ms.layer and md.layer and not layer_ok(ms.layer, md.layer):
+                add("error", "layer-violation", ms, self._import_line(s, d),
+                    f"層{layer_name(ms.layer)}の {s} が、同じまたは上の層{layer_name(md.layer)}の {d} を読んでいます({k})")
+
+        # 第16条第1項(1): 外部ライブラリの直接インポート
+        for m in self.mods.values():
+            if m.name == imports_name:
+                continue
+            for t, _k, ln in m.imports:
+                if self._target_module(t) is None and t.split(".")[0] != "__future__":
+                    add("error", "external-import", m, ln,
+                        f"外部ライブラリ {t} を直接インポートしています。imports.py に集約してください")
+
+        # 第16条第1項(3)(5): __all__ と名前の重なり
+        imp = self.mods.get(imports_name)
+        if imp is None:
+            add("warning", "imports-missing", None, 0, f"{imports_name}.py が見つかりません")
+        else:
+            names = self._all_names(imp)
+            if names is None:
+                add("warning", "all-missing", imp, 1, "__all__ が宣言されていません")
+            else:
+                own = {n for n, _ in self._toplevel_names(imp)}
+                for n in sorted(names):
+                    if n not in imp.aliases and n not in own:
+                        add("warning", "all-unbound", imp, 1, f"__all__ の {n} が imports.py 内で定義されていません")
+                for m in self.mods.values():
+                    if m is imp:
+                        continue
+                    for n, ln in self._toplevel_names(m):
+                        if n in names:
+                            add("error", "all-collision", m, ln,
+                                f"自作の名前 {n} が imports.py の __all__ の名前と重なっています")
+
+        # 第35条第1項(3): 動的インポート
+        for m in self.mods.values():
+            for n in ast.walk(m.tree):
+                if isinstance(n, ast.Call) and dotted(n.func) in DYNAMIC_IMPORTS:
+                    add("warning", "dynamic-import", m, n.lineno,
+                        "動的インポートは、EXE化と依存解析で見落とされます(第35条)")
+
+        out.sort(key=lambda i: (i["level"] != "error", i["file"], i["line"]))
+        return out
+
+
+# ---------------------------------------------------------------- 出力
+class Ids:
+    def __init__(self, prefix):
+        self.p, self.m = prefix, {}
+
+    def __call__(self, key):
+        return self.m.setdefault(key, f"{self.p}{len(self.m)}")
+
+
+def mermaid_modules(an, top_sccs, hide):
+    ids, lines = Ids("m"), ["graph LR"]
+    for n in sorted(an.mods):
+        if n in hide:
+            continue
+        lay = an.mods[n].layer
+        label = f"{n} (層{layer_name(lay)})" if lay else n
+        lines.append(f'  {ids(n)}["{label}"]')
+    comp_of = {m: i for i, c in enumerate(top_sccs) for m in c["members"]}
+    red, idx = [], 0
+    for (s, d), k in sorted(an.import_edges.items()):
+        if s in hide or d in hide:
+            continue
+        arrow = {"top": "-->", "lazy": "-.->|lazy|", "type": "-.->|type|"}[k]
+        lines.append(f"  {ids(s)} {arrow} {ids(d)}")
+        if k == "top" and s in comp_of and comp_of[s] == comp_of.get(d):
+            red.append(idx)
+        idx += 1
+    if red:
+        lines.append("  linkStyle " + ",".join(map(str, red)) + " stroke:#e53935,stroke-width:3px")
+    return "\n".join(lines)
+
+
+def mermaid_functions(an, focus, hide):
+    pair = {}
+    for (s, d, k) in an.edges:
+        sm, dm = s.partition(":")[0], d.partition(":")[0]
+        if sm in hide or dm in hide:
+            continue
+        if focus and focus not in (sm, dm):
+            continue
+        cur = pair.get((s, d))
+        pair[(s, d)] = "call" if "call" in (k, cur) else "ref"
+    if not pair:
+        return None
+    by_mod = defaultdict(list)
+    for n in sorted({x for p in pair for x in p}):
+        m, _, q = n.partition(":")
+        by_mod[m].append((n, q))
+    ids, lines = Ids("f"), ["graph LR"]
+    for i, (m, items) in enumerate(sorted(by_mod.items())):
+        lines.append(f'  subgraph sg{i}["{m}"]')
+        for n, q in items:
+            lines.append(f'    {ids(n)}["{"(モジュール直下)" if q == "<module>" else q}"]')
+        lines.append("  end")
+    for (s, d), k in sorted(pair.items()):
+        lines.append(f'  {ids(s)} {"-->" if k == "call" else "-.->"} {ids(d)}')
+    return "\n".join(lines)
+
+
+CYCLE_LABEL = {
+    "import_runtime": "実行時に評価されるインポートの循環 (ImportErrorの原因になりうる)",
+    "import_all": "関数内・型ヒント専用を含むインポートの循環 (設計上の循環)",
+    "call_modules": "ファイル間の呼び出し・参照の循環 (相互呼び出し)",
+    "call_functions": "関数・メソッド間の循環 (再帰・相互再帰を含む)",
+}
+
+
+def render_markdown(an, cyc, focus, hide, issues):
+    L = ["# 依存関係マップ", ""]
+    nfunc = sum(1 for m in an.mods.values() for d in m.defs.values() if d["kind"] != "class")
+    L += [f"- 対象: `{an.root}`",
+          f"- モジュール数: {len(an.mods)} / 関数・メソッド数: {nfunc} / "
+          f"関数間の依存: {len({(s, d) for s, d, _ in an.edges})}",
+          f"- 図と表から除外: {', '.join(sorted(hide)) or 'なし'}", ""]
+    if an.warnings:
+        L += ["## 警告", ""] + [f"- {w}" for w in an.warnings] + [""]
+
+    L += ["## 規定チェック", ""]
+    if not issues:
+        L += ["問題なし", ""]
+    else:
+        L += ["| 区分 | コード | ファイル | 行 | 内容 |", "|---|---|---|---|---|"]
+        for i in issues:
+            L.append(f"| {i['level']} | {i['code']} | `{i['file']}` | {i['line']} | {i['message']} |")
+        L.append("")
+
+    L += ["## 循環参照", ""]
+    for key, label in CYCLE_LABEL.items():
+        L.append(f"### {label}")
+        L.append("")
+        if not cyc[key]:
+            L += ["なし", ""]
+            continue
+        for c in cyc[key]:
+            L.append(f"- 経路例: `{' -> '.join(c['example'])}` (関係するもの: {len(c['members'])}件)")
+        L.append("")
+
+    L += ["## ファイル間のインポート関係", "",
+          "実線は通常のインポート、点線は関数内(lazy)または型ヒント専用(type)です。"
+          "赤線は実行時インポートの循環を示します。", "",
+          "```mermaid", mermaid_modules(an, cyc["import_runtime"], hide), "```", ""]
+
+    title = f"## 関数・メソッドの依存関係{f' (focus: {focus})' if focus else ''}"
+    fn = mermaid_functions(an, focus, hide)
+    L += [title, "", "実線は呼び出し、点線は参照(コールバックとして渡すなど)です。", ""]
+    L += ["```mermaid", fn, "```", ""] if fn else ["該当なし", ""]
+
+    out_map, in_map = defaultdict(set), defaultdict(set)
+    for (s, d, _k) in an.edges:
+        out_map[s].add(d)
+        in_map[d].add(s)
+
+    L += ["## ファイル別の仕様と依存", ""]
+    for m in sorted(an.mods):
+        mod = an.mods[m]
+
+        def short(t):
+            mm, _, q = t.partition(":")
+            return q if mm == m else t
+
+        def cell(items):
+            items = [t for t in items if m in hide or t.partition(":")[0] not in hide]
+            return ", ".join(f"`{short(t)}`" for t in sorted(items)) or "-"
+
+        imp = [f"{d}({k})" for (s, d), k in sorted(an.import_edges.items())
+               if s == m and (m in hide or d not in hide)]
+        impby = [s for (s, d) in sorted(an.import_edges) if d == m and (m in hide or s not in hide)]
+        lay = f" 層{layer_name(mod.layer)}" if mod.layer else " 層未宣言"
+        L += [f"### {m} (`{mod.path.as_posix()}`){lay}", "",
+              f"- インポート先: {', '.join(imp) or 'なし'}",
+              f"- インポート元: {', '.join(impby) or 'なし'}", "",
+              "| 定義 | 種別 | シグネチャ | 呼び出し先 | 呼び出し元 |", "|---|---|---|---|---|"]
+        rows = sorted(mod.defs.items(), key=lambda kv: kv[1]["line"])
+        for q, info in rows:
+            node = f"{m}:{q}"
+            sig = f"`{info['sig']}`".replace("|", "\\|") if info["sig"] else "-"
+            L.append(f"| `{q}` | {info['kind']} | {sig} | {cell(out_map[node])} | {cell(in_map[node])} |")
+        mnode = f"{m}:<module>"
+        if out_map[mnode]:
+            L.append(f"| (モジュール直下) | - | - | {cell(out_map[mnode])} | - |")
+        L.append("")
+    return "\n".join(L)
+
+
+def render_spec(an):
+    """インターフェース仕様書 (第33条): 他ファイルの処理内容は含めない。"""
+    L = ["# インターフェース仕様書", "", "(自動生成。手作業で書き換えず、コードを直して再出力してください)", ""]
+    for name in sorted(an.mods):
+        m = an.mods[name]
+        lay = f" / 層{layer_name(m.layer)}" if m.layer else " / 層未宣言"
+        L.append(f"## {m.path.as_posix()}{lay}")
+        L.append("")
+        if m.summary:
+            L += [m.summary, ""]
+        rows = sorted(m.defs.items(), key=lambda kv: kv[1]["line"])
+        if not rows:
+            L += ["(定義なし)", ""]
+            continue
+        for q, info in rows:
+            L.append(f"- `class {q}`" if info["kind"] == "class" else f"- `def {q}{info['sig']}`")
+        L.append("")
+    return "\n".join(L)
+
+
+def render_tree(an):
+    """ディレクトリ構成 (第34条): 層宣言と役割を付記する。"""
+    root = {}
+    for m in sorted(an.mods.values(), key=lambda x: x.path.as_posix()):
+        node = root
+        for part in m.path.parts[:-1]:
+            node = node.setdefault(part + "/", {})
+        node[m.path.name] = m
+    lines = [an.root.name + "/"]
+
+    def walk(node, prefix):
+        items = sorted(node.items(), key=lambda kv: (isinstance(kv[1], dict), kv[0]))
+        for i, (name, v) in enumerate(items):
+            last = i == len(items) - 1
+            branch = "└── " if last else "├── "
+            if isinstance(v, dict):
+                lines.append(f"{prefix}{branch}{name}")
+                walk(v, prefix + ("    " if last else "│   "))
+            else:
+                tag = f"[層{layer_name(v.layer)}]" if v.layer else "[層未宣言]"
+                note = f" {v.summary}" if v.summary else ""
+                lines.append(f"{prefix}{branch}{name}  # {tag}{note}")
+
+    walk(root, "")
+    return "\n".join(lines) + "\n"
+
+
+def to_json(an, cyc, issues):
+    return {
+        "root": str(an.root),
+        "modules": {m.name: {"path": m.path.as_posix(),
+                             "layer": layer_name(m.layer) if m.layer else None,
+                             "summary": m.summary,
+                             "defs": m.defs,
+                             "imports": [{"target": t, "kind": k, "line": ln} for t, k, ln in m.imports]}
+                    for m in an.mods.values()},
+        "import_edges": [{"from": s, "to": d, "kind": k} for (s, d), k in sorted(an.import_edges.items())],
+        "call_edges": [{"from": s, "to": d, "kind": k, "lines": ls}
+                       for (s, d, k), ls in sorted(an.edges.items())],
+        "cycles": cyc,
+        "issues": issues,
+        "warnings": an.warnings,
+    }
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Pythonコードの依存関係マップを生成し、トコスピ規定をチェックします")
+    ap.add_argument("root", help="解析するプロジェクトのフォルダ")
+    ap.add_argument("-o", "--out", default="depmap_out", help="出力先フォルダ (既定: depmap_out)")
+    ap.add_argument("--focus", help="関数図を指定モジュールとその隣接に絞る (例: views.sub_win)")
+    ap.add_argument("--ignore", nargs="*", default=["imports"],
+                    help="図と表から除外するモジュール (既定: imports。除外なしは --ignore のみ指定)")
+    ap.add_argument("--imports-module", default="imports", help="インポートファイルのモジュール名 (既定: imports)")
+    ap.add_argument("--check", action="store_true",
+                    help="実行時インポートの循環、または規定違反(error)があれば終了コード1で終わる")
+    a = ap.parse_args(argv)
+
+    root = Path(a.root)
+    if not root.is_dir():
+        print(f"フォルダが見つかりません: {root}", file=sys.stderr)
+        return 2
+    sys.setrecursionlimit(20000)
+
+    an = Analyzer(root)
+    an.run()
+    cyc = an.cycles()
+    issues = an.check_rules(a.imports_module)
+    hide = set(a.ignore)
+
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "depmap.md").write_text(render_markdown(an, cyc, a.focus, hide, issues), encoding="utf-8")
+    (out / "depmap.json").write_text(json.dumps(to_json(an, cyc, issues), ensure_ascii=False, indent=2),
+                                     encoding="utf-8")
+    (out / "interface_spec.md").write_text(render_spec(an), encoding="utf-8")
+    (out / "tree.txt").write_text(render_tree(an), encoding="utf-8")
+
+    print(f"モジュール {len(an.mods)} 件を解析しました。出力先: {out.resolve()}")
+    for key, label in CYCLE_LABEL.items():
+        print(f"  {label}: {len(cyc[key])}件")
+    errors = [i for i in issues if i["level"] == "error"]
+    print(f"  規定チェック: エラー {len(errors)}件 / 警告 {len(issues) - len(errors)}件")
+    for i in issues:
+        print(f"    [{i['level']}] {i['code']}: {i['file']}:{i['line']} {i['message']}", file=sys.stderr)
+    for w in an.warnings:
+        print(f"  警告: {w}", file=sys.stderr)
+    return 1 if (a.check and (cyc["import_runtime"] or errors)) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+----------------------------------------------------------------------------
+調査システム
+----------------------------------------------------------------------------
+
+
+
+
+
 
 -----------------------------------------------------------------------------------------------
 
